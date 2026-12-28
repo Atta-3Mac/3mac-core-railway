@@ -540,6 +540,6 @@ function makeDashboard(store = makeStore(), opts = {}) {
 
 const dash = makeDashboard(makeStore(), { token: Deno.env.get('DASHBOARD_TOKEN') ?? null, selfId: 'supabase' }); dash.startSelfHeal();
 // @ts-ignore Deno global
-Deno.serve((request) => { const url = new URL(request.url); const prefix='/functions/v1/core';
+Deno.serve((request) => { const url = new URL(request.url); const prefix=url.pathname.startsWith('/functions/v1/core')?'/functions/v1/core':'/core';
   if (url.pathname.startsWith(prefix)) url.pathname = url.pathname.slice(prefix.length) || '/';
   return dash.handle(new Request(url.toString(), request)); });
