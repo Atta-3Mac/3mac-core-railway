@@ -13,15 +13,15 @@
 // POST /v1/rollback restores a snapshot as a new version and broadcasts it.
 
 const HOSTINGS = [
-  { id:'cloudflare',  name:'Cloudflare',  rank:1, kind:'compute', base:'https://mac3-serverless.752atta.workers.dev', health:'https://mac3-serverless.752atta.workers.dev/v1/edit-requests' }, // /health 404 on current worker until dashboard core published there
+  { id:'cloudflare',  name:'Cloudflare',  rank:1, kind:'compute', base:'https://mac3-serverless.752atta.workers.dev', health:'https://mac3-serverless.752atta.workers.dev/health' },
   { id:'vercel',      name:'Vercel',      rank:2, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
-  { id:'netlify',     name:'Netlify',     rank:3, kind:'compute', base:'https://3mac-core.netlify.app', health:'https://3mac-core.netlify.app/health' },
+  { id:'bonto',       name:'Bonto',       rank:3, kind:'compute', base:'https://atta752-core.bonto.page', health:'https://atta752-core.bonto.page/health' }, // replaced Netlify 2026-12-28: production deploys paused, operational credits exhausted
   { id:'snapdeploy',  name:'SnapDeploy',  rank:4, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
-  { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc', health:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc/health' },
+  { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io', health:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io/health' },
   { id:'supabase',    name:'Supabase',    rank:6, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
   { id:'railway',     name:'Railway',     rank:7, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
-  { id:'reverhost',   name:'Reverhost',   rank:8, kind:'compute', base:'https://3mac-core-4c6136d2.reverhost.com', health:'https://3mac-core-4c6136d2.reverhost.com/health' },
-  // Removed by Mahmoud's order: Firebase + GitHub Pages (static), Wispbyte (IP:port), Bot-Hosting (manual renewal).
+  { id:'reverhost',   name:'Reverhost',   rank:8, kind:'compute', base:'https://3mac-core-5d297f8a.reverhost.com', health:'https://3mac-core-5d297f8a.reverhost.com/health' }, // new app 2026-12-28
+  // Removed by Mahmoud's order: Firebase + GitHub Pages (static), Wispbyte (IP:port), Bot-Hosting (manual renewal), Netlify (credits exhausted, replaced by Bonto).
   // Back4App deleted 2026-12-27 — never listed. Deno signups closed — replaced by Supabase.
 ];
 
@@ -272,6 +272,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
   function startSelfHeal(fetchFn = fetch) {
     if (timer || !(tickIntervalMs > 0)) return false;
     try {
+      tick(fetchFn).catch(() => {}); // boot sync: a cold-reset copy (seq=0) pulls newest peer state at once, not after 10s
       timer = setInterval(() => { tick(fetchFn).catch(() => {}); }, tickIntervalMs);
       timer?.unref?.(); // node hostings: never keep the process alive for this
       return true;
@@ -420,7 +421,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
         messageAr:`اتزامنّا على ${target.name}` });
     }
 
-    // One-tap transfer: POST {to:"netlify"} — probe target first; switch only if
+    // One-tap transfer: POST {to:"bonto"} — probe target first; switch only if
     // up, otherwise stay exactly where we are + alert. Already there = safe no-op.
     if (p === '/v1/transfer' && method === 'POST') {
       if (!authed(request)) return unauthorized();
@@ -538,7 +539,10 @@ function makeDashboard(store = makeStore(), opts = {}) {
 }
 
 import http from 'node:http';
-const dash = makeDashboard(makeStore(), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: 'railway' }); dash.startSelfHeal();
+import { readFileSync as _rfs, writeFileSync as _wfs, renameSync as _rns } from 'node:fs';
+const _fileStore = (path) => { let data = {}; try { data = JSON.parse(_rfs(path,'utf8')); } catch {}
+  return { get:(k)=>data[k], set:(k,v)=>{ data[k]=v; try { _wfs(path+'.tmp', JSON.stringify(data)); _rns(path+'.tmp', path); } catch {} } }; };
+const dash = makeDashboard(_fileStore(process.env.DASHBOARD_STATE_FILE || './dashboard-state.json'), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: 'railway' }); dash.startSelfHeal();
 http.createServer(async (req,res)=>{
   const chunks=[]; for await (const c of req) chunks.push(c);
   const r = await dash.handle(new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:Buffer.concat(chunks)}));
