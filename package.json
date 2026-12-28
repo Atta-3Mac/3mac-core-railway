@@ -1,7 +1,6 @@
 {
-  "name": "3mac-core",
+  "name": "3mac-core-vercel",
+  "private": true,
   "type": "module",
-  "scripts": {
-    "start": "node server.mjs"
-  }
+  "dependencies": { "@vercel/functions": "^2.0.0" }
 }
