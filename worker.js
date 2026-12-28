@@ -23,7 +23,7 @@ const HOSTINGS = [
   // service URLs once created, then rebuild all bundles before any publish.
   // DockHosting real URL verified live 2026-12-28 (ok, self=dockhosting, seq=258).
   { id:'cloudflare',  name:'Cloudflare',  rank:1, kind:'compute', base:'https://mac3-serverless.752atta.workers.dev', health:'https://mac3-serverless.752atta.workers.dev/health' },
-  { id:'cloudflare2', name:'Cloudflare 2', rank:2, kind:'compute', base:'https://3mac-core-CLOUDFLARE2-PLACEHOLDER.workers.dev', health:'https://3mac-core-CLOUDFLARE2-PLACEHOLDER.workers.dev/health' },
+  { id:'cloudflare2', name:'Cloudflare 2', rank:2, kind:'compute', base:'https://3mac-core.at752ta.workers.dev', health:'https://3mac-core.at752ta.workers.dev/health' },
   { id:'cloudflare3', name:'Cloudflare 3', rank:3, kind:'compute', base:'https://3mac-core-CLOUDFLARE3-PLACEHOLDER.workers.dev', health:'https://3mac-core-CLOUDFLARE3-PLACEHOLDER.workers.dev/health' },
   { id:'vercel',      name:'Vercel',      rank:4, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
   { id:'bonto',       name:'Bonto',       rank:5, kind:'compute', base:'https://atta752-core.bonto.page', health:'https://atta752-core.bonto.page/health' }, // replaced Netlify 2026-12-28: production deploys paused, operational credits exhausted
@@ -649,4 +649,4 @@ function makeDashboard(store = makeStore(), opts = {}) {
 }
 
 const store = makeStore(); let dash = null;
-export default { fetch: (req, env) => { if (!dash) { dash = makeDashboard(store, { token: env?.DASHBOARD_TOKEN ?? null, selfId: 'cloudflare' }); dash.startSelfHeal(); } return dash.handle(req); } };
+export default { fetch: (req, env) => { if (!dash) { dash = makeDashboard(store, { token: env?.DASHBOARD_TOKEN ?? null, selfId: 'cloudflare2' }); dash.startSelfHeal(); } return dash.handle(req); } };
