@@ -13,14 +13,19 @@
 // POST /v1/rollback restores a snapshot as a new version and broadcasts it.
 
 const HOSTINGS = [
+  // Mahmoud 2026-12-28: three Cloudflare accounts first (strongest), then the rest.
+  // PLACEHOLDER bases for cloudflare2/cloudflare3/dockhosting: replace with the real
+  // service URLs once created, then rebuild all bundles before any publish.
   { id:'cloudflare',  name:'Cloudflare',  rank:1, kind:'compute', base:'https://mac3-serverless.752atta.workers.dev', health:'https://mac3-serverless.752atta.workers.dev/health' },
-  { id:'vercel',      name:'Vercel',      rank:2, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
-  { id:'bonto',       name:'Bonto',       rank:3, kind:'compute', base:'https://atta752-core.bonto.page', health:'https://atta752-core.bonto.page/health' }, // replaced Netlify 2026-12-28: production deploys paused, operational credits exhausted
-  { id:'snapdeploy',  name:'SnapDeploy',  rank:4, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
-  { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io', health:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io/health' },
-  { id:'supabase',    name:'Supabase',    rank:6, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
-  { id:'railway',     name:'Railway',     rank:7, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
-  { id:'reverhost',   name:'Reverhost',   rank:8, kind:'compute', base:'https://3mac-core-5d297f8a.reverhost.com', health:'https://3mac-core-5d297f8a.reverhost.com/health' }, // new app 2026-12-28
+  { id:'cloudflare2', name:'Cloudflare 2', rank:2, kind:'compute', base:'https://3mac-core-CLOUDFLARE2-PLACEHOLDER.workers.dev', health:'https://3mac-core-CLOUDFLARE2-PLACEHOLDER.workers.dev/health' },
+  { id:'cloudflare3', name:'Cloudflare 3', rank:3, kind:'compute', base:'https://3mac-core-CLOUDFLARE3-PLACEHOLDER.workers.dev', health:'https://3mac-core-CLOUDFLARE3-PLACEHOLDER.workers.dev/health' },
+  { id:'vercel',      name:'Vercel',      rank:4, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
+  { id:'bonto',       name:'Bonto',       rank:5, kind:'compute', base:'https://atta752-core.bonto.page', health:'https://atta752-core.bonto.page/health' }, // replaced Netlify 2026-12-28: production deploys paused, operational credits exhausted
+  { id:'snapdeploy',  name:'SnapDeploy',  rank:6, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
+  { id:'dockhosting', name:'DockHosting', rank:7, kind:'compute', base:'https://3mac-core-DOCKHOSTING-PLACEHOLDER.dockhosting.dev', health:'https://3mac-core-DOCKHOSTING-PLACEHOLDER.dockhosting.dev/health' }, // replaced Cloady 2026-12-28 (Mahmoud: Cloady asked for payment; Render/Botkeep rejected: card / manual renewal)
+  { id:'supabase',    name:'Supabase',    rank:8, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
+  { id:'railway',     name:'Railway',     rank:9, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
+  { id:'reverhost',   name:'Reverhost',   rank:10, kind:'compute', base:'https://3mac-core-5d297f8a.reverhost.com', health:'https://3mac-core-5d297f8a.reverhost.com/health' }, // new app 2026-12-28
   // Removed by Mahmoud's order: Firebase + GitHub Pages (static), Wispbyte (IP:port), Bot-Hosting (manual renewal), Netlify (credits exhausted, replaced by Bonto).
   // Back4App deleted 2026-12-27 — never listed. Deno signups closed — replaced by Supabase.
 ];
@@ -542,7 +547,7 @@ import http from 'node:http';
 import { readFileSync as _rfs, writeFileSync as _wfs, renameSync as _rns } from 'node:fs';
 const _fileStore = (path) => { let data = {}; try { data = JSON.parse(_rfs(path,'utf8')); } catch {}
   return { get:(k)=>data[k], set:(k,v)=>{ data[k]=v; try { _wfs(path+'.tmp', JSON.stringify(data)); _rns(path+'.tmp', path); } catch {} } }; };
-const dash = makeDashboard(_fileStore(process.env.DASHBOARD_STATE_FILE || './dashboard-state.json'), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: 'railway' }); dash.startSelfHeal();
+const dash = makeDashboard(_fileStore(process.env.DASHBOARD_STATE_FILE || './dashboard-state.json'), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: process.env.SELF_ID || 'dockhosting' }); dash.startSelfHeal();
 http.createServer(async (req,res)=>{
   const chunks=[]; for await (const c of req) chunks.push(c);
   const r = await dash.handle(new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:Buffer.concat(chunks)}));
