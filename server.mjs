@@ -17,7 +17,7 @@ const HOSTINGS = [
   { id:'vercel',      name:'Vercel',      rank:2, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
   { id:'netlify',     name:'Netlify',     rank:3, kind:'compute', base:'https://3mac-core.netlify.app', health:'https://3mac-core.netlify.app/health' },
   { id:'snapdeploy',  name:'SnapDeploy',  rank:4, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
-  { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc', health:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc/health' },
+  { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io', health:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io/health' },
   { id:'supabase',    name:'Supabase',    rank:6, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
   { id:'railway',     name:'Railway',     rank:7, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
   { id:'reverhost',   name:'Reverhost',   rank:8, kind:'compute', base:'https://3mac-core-4c6136d2.reverhost.com', health:'https://3mac-core-4c6136d2.reverhost.com/health' },
@@ -538,7 +538,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
 }
 
 import http from 'node:http';
-const dash = makeDashboard(makeStore(), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: 'railway' }); dash.startSelfHeal();
+const dash = makeDashboard(makeStore(), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: 'reverhost' }); dash.startSelfHeal();
 http.createServer(async (req,res)=>{
   const chunks=[]; for await (const c of req) chunks.push(c);
   const r = await dash.handle(new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:Buffer.concat(chunks)}));
