@@ -14,6 +14,11 @@
 // Failback needs 2 consecutive acked broadcasts from a higher-ranked copy
 // (anti-flap; service already works meanwhile). tick() survives only as an
 // explicit manual repair (/v1/self-heal/tick, /v1/failover-check).
+// Bonto 502 fix (2026-12-28): a change reply returns IMMEDIATELY after the
+// local commit; the broadcast runs in the background (serialized, errors
+// caught + logged, ctx.waitUntil honored when the wrapper passes it), so a
+// slow/dead peer or a short gateway timeout can never 502 the change
+// itself. Placeholder bases are never contacted. Broadcast timeout 2s.
 // Corrupt local state -> restored from the newest of 8 good snapshots;
 // POST /v1/rollback restores a snapshot as a new version and broadcasts it.
 
@@ -62,7 +67,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
   const token = opts.token ?? null; // set same DASHBOARD_TOKEN on every hosting + dashboard app
   const probeTimeoutMs = opts.probeTimeoutMs ?? 8000;
   const retryDelayMs = opts.retryDelayMs ?? 2500; // SnapDeploy wake-up wait
-  const broadcastTimeoutMs = opts.broadcastTimeoutMs ?? 5000;
+  const broadcastTimeoutMs = opts.broadcastTimeoutMs ?? 2000; // was 5000: Bonto gateway 502'd waiting on slowest peer
   const selfId = HOSTINGS.some(h => h.id === opts.selfId) ? opts.selfId : null;
   const tickIntervalMs = 0; // periodic checks abolished (change-only sync);
   // opts.tickIntervalMs is ignored on purpose: a tick on ANY copy probes
@@ -90,7 +95,12 @@ function makeDashboard(store = makeStore(), opts = {}) {
   };
   // Status view with ZERO outbound requests: self is up by definition,
   // peers are whatever the last real send / manual probe proved.
+  const isPlaceholder = (h) => /PLACEHOLDER/i.test(h.base);
+  const realHostings = () => HOSTINGS.filter(h => !isPlaceholder(h));
   const lastKnownHostings = () => HOSTINGS.map(h => {
+    if (isPlaceholder(h))
+      return { ...h, up:false, known:false, placeholder:true, latencyMs:null,
+        stateAr:'لسه مش جاهزة', lastKnownAt:null };
     if (h.id === selfId)
       return { ...h, up:true, known:true, latencyMs:null, stateAr:'شغالة',
         lastKnownAt: new Date().toISOString() };
@@ -177,7 +187,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
     return downResult;
   }
   // Parallel: status answers in the slowest single probe, not the sum of 8.
-  const probeAll = (fetchFn) => Promise.all(HOSTINGS.map(h => probe(h, fetchFn)));
+  const probeAll = (fetchFn) => Promise.all(realHostings().map(h => probe(h, fetchFn)));
 
   const authed = (request) => {
     if (!token) return true;
@@ -190,7 +200,8 @@ function makeDashboard(store = makeStore(), opts = {}) {
   const unauthorized = () => json({ ok:false, error:'unauthorized',
     messageAr:'مش مصرح: التوكن ناقص أو غلط' }, 401);
 
-  const peers = () => HOSTINGS.filter(h => h.id !== selfId);
+  // Placeholder bases are never contacted: no broadcast, no probe, no quota.
+  const peers = () => HOSTINGS.filter(h => h.id !== selfId && !isPlaceholder(h));
   const authHeaders = () => ({ 'content-type':'application/json', 'x-3mac-internal':'1',
     ...(token ? { 'x-3mac-token': token } : {}) });
 
@@ -251,7 +262,8 @@ function makeDashboard(store = makeStore(), opts = {}) {
     return null;
   }
   async function broadcastState(fetchFn, opts2 = {}) {
-    const payload = { ...version(), state: stateOf(), ...(opts2.force ? { force:true } : {}) };
+    const payload = opts2.payload
+      ?? { ...version(), state: stateOf(), ...(opts2.force ? { force:true } : {}) };
     const results = {};
     await Promise.all(peers().map(async h => {
       const started = Date.now();
@@ -278,6 +290,29 @@ function makeDashboard(store = makeStore(), opts = {}) {
     if (opts2.evaluate !== false) await evaluateFromSend(fetchFn, results);
     return results;
   }
+  // Background broadcast queue (Bonto 502 fix): the change reply returns
+  // immediately; broadcasts run serialized in the background so seq order
+  // and failover evaluation never interleave. The first queued broadcast
+  // starts synchronously (peer fetches initiated before the reply is
+  // sent); later ones chain. Errors are caught + logged, never thrown
+  // into the request. ctx.waitUntil (Cloudflare/Supabase wrappers) keeps
+  // the runtime alive until the queue drains; Node hostings just run on.
+  let syncChain = null;
+  let waitUntilFn = typeof opts.waitUntil === 'function' ? opts.waitUntil : null;
+  function queueBroadcast(fetchFn, opts2 = {}) {
+    const payload = { ...version(), state: stateOf(),
+      ...(opts2.force ? { force:true } : {}) }; // captured at commit time
+    const run = () => broadcastState(fetchFn, { ...opts2, payload })
+      .catch(e => { log('broadcast-error', { error: String(e?.message ?? e).slice(0, 120) }); });
+    const p = syncChain ? syncChain.then(run, run) : run();
+    syncChain = p;
+    p.then(() => { if (syncChain === p) syncChain = null; });
+    try { waitUntilFn?.(p); } catch { /* runtime without waitUntil: Node keeps running */ }
+    return { queued:true, background:true, seq: payload.seq, hash: payload.hash,
+      targets: peers().map(h => h.id),
+      skippedPlaceholder: HOSTINGS.filter(h => h.id !== selfId && isPlaceholder(h)).map(h => h.id) };
+  }
+  const flushSync = () => syncChain ?? Promise.resolve();
 
   let ticking = false;
   // MANUAL repair cycle only (explicit /v1/self-heal/tick or
@@ -381,9 +416,10 @@ function makeDashboard(store = makeStore(), opts = {}) {
   function stopSelfHeal() { /* nothing periodic to stop */ }
 
   function summary(hostings) {
-    const up = hostings.filter(h => h.up).length;
-    const known = hostings.filter(h => h.known).length;
-    const unknown = hostings.length - known;
+    const real = hostings.filter(h => !h.placeholder);
+    const up = real.filter(h => h.up).length;
+    const known = real.filter(h => h.known).length;
+    const unknown = real.length - known;
     const downKnown = known - up;
     const active = activeHosting();
     const activeRow = hostings.find(h => h.id === active.id);
@@ -392,18 +428,19 @@ function makeDashboard(store = makeStore(), opts = {}) {
     const unseenAlerts = store.get('alerts').filter(a => !a.seen).length;
     const messageAr = activeKnown && !activeUp
       ? `الاستضافة الشغالة (${active.name}) واقفة — انقل بضغطة واحدة`
-      : up === HOSTINGS.length ? 'كل حاجة شغالة'
+      : up === real.length ? 'كل حاجة شغالة'
       : unknown > 0 && downKnown === 0
         ? `الشغل شغال على ${active.name}، وحالة ${unknown} استضافة لسه مش معروفة (مفيش فحص دوري)`
         : `الشغل شغال على ${active.name}، وفيه ${downKnown} استضافة واقفة${unknown ? ` و${unknown} مش معروفة` : ''} (آخر حالة معروفة)`;
-    return { allGood: activeUp && up === HOSTINGS.length, messageAr,
+    return { allGood: activeUp && up === real.length, messageAr,
       active: active.id, activeName: active.name, activeUp, activeKnown,
       hostingsUp: up, hostingsDown: downKnown, hostingsKnown: known,
-      hostingsUnknown: unknown, hostingsTotal: HOSTINGS.length,
+      hostingsUnknown: unknown, hostingsPlaceholder: hostings.length - real.length,
+      hostingsTotal: HOSTINGS.length,
       appsTotal: APPS.length, unseenAlerts };
   }
 
-  async function handle(request, fetchFn = fetch) {
+  async function handleInner(request, fetchFn = fetch) {
     const url = new URL(request.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
     const method = request.method;
@@ -473,7 +510,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
       store.set('builds', builds.slice(-200));
       const text = `بناء ${app.name} رقم ${number ?? '?'}: ${result === 'success' ? 'نجح' : result}${failedStep ? ' — وقف عند ' + failedStep : ''}`;
       alert(text); commit();
-      const synced = await broadcastState(fetchFn);
+      const synced = queueBroadcast(fetchFn);
       return json({ ok:true, count: builds.length, ...version(), synced, messageAr: text });
     }
 
@@ -492,7 +529,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
       edits.push({ number, text, status:'جديد', at: new Date().toISOString() });
       store.set('edits', edits.slice(-200));
       alert(`طلب تعديل جديد رقم ${number}: ${text}`); commit();
-      const synced = await broadcastState(fetchFn);
+      const synced = queueBroadcast(fetchFn);
       return json({ ok:true, number, ...version(), synced,
         messageAr:`اتسجل طلب التعديل رقم ${number}` });
     }
@@ -508,7 +545,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
       edit.status = b.status;
       store.set('edits', edits);
       alert(`التعديل رقم ${edit.number} بقى: ${edit.status}`); commit();
-      const synced = await broadcastState(fetchFn);
+      const synced = queueBroadcast(fetchFn);
       return json({ ok:true, number: edit.number, status: edit.status, ...version(), synced,
         messageAr:`التعديل رقم ${edit.number} بقى: ${edit.status}` });
     }
@@ -537,6 +574,9 @@ function makeDashboard(store = makeStore(), opts = {}) {
         hostings: HOSTINGS.map(h => h.id),
         messageAr:'اختار استضافة من القائمة' }, 400);
       const from = store.get('active');
+      if (isPlaceholder(target))
+        return json({ ok:false, from, to: target.id, error:'not ready',
+          messageAr:`${target.name} لسه مش جاهزة، فضلنا على ${activeHosting().name}` }, 502);
       if (target.id === from)
         return json({ ok:true, already:true, from, to: target.id, base: target.base,
           messageAr:`إحنا أصلًا على ${target.name}، مفيش نقل` });
@@ -553,7 +593,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
       alert(messageAr); commit();
       log('transfer', { from, to: target.id });
       // evaluate:false — a manual transfer must not be undone by failback.
-      const synced = await broadcastState(fetchFn, { evaluate:false });
+      const synced = queueBroadcast(fetchFn, { evaluate:false });
       return json({ ok:true, from, to: target.id, base: target.base, synced, messageAr });
     }
 
@@ -599,6 +639,8 @@ function makeDashboard(store = makeStore(), opts = {}) {
       return json({ ok:true, ...version(), heal: heal(),
         snapshots: store.get('snapshots').length,
         tickIntervalMs, periodicChecks:false, syncMode:'change-only',
+        backgroundSync:true, broadcastTimeoutMs,
+        skippedPlaceholder: HOSTINGS.filter(isPlaceholder).map(h => h.id),
         hostingsKnown: lastKnownHostings().filter(h => h.known).length,
         messageAr:'التعافي بالمزامنة عند التغيير بس، مفيش فحص دوري' });
     if (p === '/v1/self-heal/tick' && method === 'POST') {
@@ -619,7 +661,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
       const stats = heal(); stats.rollbacks++; store.set('heal', stats);
       const messageAr = `رجعنا لنسخة رقم ${target.seq} وبعتناها لكل النسخ`;
       alert(messageAr); log('rollback', { fromSeq, toSeq: target.seq });
-      const synced = await broadcastState(fetchFn);
+      const synced = queueBroadcast(fetchFn);
       return json({ ok:true, fromSeq, restoredSeq: target.seq, ...version(), synced, messageAr });
     }
 
@@ -629,7 +671,7 @@ function makeDashboard(store = makeStore(), opts = {}) {
     if (p === '/v1/alerts/seen' && method === 'POST') {
       if (!authed(request)) return unauthorized();
       store.set('alerts', store.get('alerts').map(a => ({ ...a, seen:true })));
-      commit(); const synced = await broadcastState(fetchFn);
+      commit(); const synced = queueBroadcast(fetchFn);
       return json({ ok:true, ...version(), synced, messageAr:'تمام، التنبيهات اتشافت' });
     }
     if (p === '/v1/log' && method === 'GET') {
@@ -645,8 +687,56 @@ function makeDashboard(store = makeStore(), opts = {}) {
       return json({ ok:false, error:'method not allowed', messageAr:'الطريقة دي مش مسموحة هنا' }, 405);
     return json({ ok:false, error:'not found', path:p, messageAr:'الصفحة دي مش موجودة' }, 404);
   }
-  return { handle, store, tick, startSelfHeal, stopSelfHeal, version, stateOf };
+  // Top-level guard: a handler error answers 500 JSON, never a crashed
+  // process / hung socket that a gateway turns into 502 (Bonto).
+  async function handle(request, fetchFn = fetch, ctx = null) {
+    if (ctx && typeof ctx.waitUntil === 'function')
+      waitUntilFn = ctx.waitUntil.bind(ctx);
+    try { return await handleInner(request, fetchFn); }
+    catch (e) {
+      try { log('handle-error', { error: String(e?.message ?? e).slice(0, 120) }); } catch {}
+      return json({ ok:false, error:'internal', messageAr:'حصل خطأ داخلي، جرّب تاني' }, 500);
+    }
+  }
+  return { handle, store, tick, startSelfHeal, stopSelfHeal, version, stateOf, flushSync };
 }
 
-const store = makeStore(); let dash = null;
-export default { fetch: (req, env) => { if (!dash) { dash = makeDashboard(store, { token: env?.DASHBOARD_TOKEN ?? null, selfId: 'cloudflare2' }); dash.startSelfHeal(); } return dash.handle(req); } };
+// ---- Durable wrapper for Cloudflare at752ta (cloudflare2) ----
+// WHY: the plain in-memory store loses synced state between Worker
+// isolates. Proven live 2026-12-28 23:47 Cairo: POST /v1/sync/push
+// acked seq=258/hash=f2dd335bed9c665c, the very next /health (and 8
+// more) answered seq=0/active=cloudflare. A single Durable Object
+// (SQLite storage, free plan) owns the state: loaded once, every
+// store.set writes through, pending writes flushed before the reply
+// and after any background broadcast settles.
+const CORE_KEYS = ['active','builds','edits','alerts','log','fails','seq','snapshots','heal','peerHealth'];
+export class CoreDO {
+  constructor(ctx, env) {
+    this.ctx = ctx; this.env = env; this.dash = null;
+    this.data = {}; this.pending = [];
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      const saved = await ctx.storage.get(CORE_KEYS);
+      for (const k of CORE_KEYS) if (saved.has(k)) this.data[k] = saved.get(k);
+      const store = {
+        get: (k) => this.data[k],
+        set: (k, v) => { this.data[k] = v;
+          const p = ctx.storage.put(k, JSON.parse(JSON.stringify(v)));
+          this.pending.push(p); p.catch(() => {}); },
+      };
+      this.dash = makeDashboard(store, { token: env?.DASHBOARD_TOKEN ?? null, selfId: 'cloudflare2' });
+      this.dash.startSelfHeal();
+      await this.flush();
+    });
+  }
+  async flush() { const p = this.pending.splice(0); await Promise.allSettled(p); }
+  async fetch(req) {
+    await this.ready;
+    const waits = [];
+    const res = await this.dash.handle(req, fetch, { waitUntil: (p) => waits.push(Promise.resolve(p).catch(() => {})) });
+    // Keep the DO alive until the background broadcast + its writes land.
+    this.ctx.waitUntil((async () => { await Promise.allSettled(waits); await this.dash.flushSync(); await this.flush(); })());
+    await this.flush();
+    return res;
+  }
+}
+export default { fetch: (req, env) => env.CORE.get(env.CORE.idFromName('main')).fetch(req) };
