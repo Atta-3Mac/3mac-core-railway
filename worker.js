@@ -4,17 +4,35 @@
 // Easy-use contract: every reply carries `messageAr` (one simple Arabic line),
 // /v1/status carries a ready-made `summary`, hostings are probed in parallel
 // with `latencyMs`, and a transfer to the already-active hosting is a safe no-op.
+// Self-healing, change-only (Mahmoud 2026-12-28, strongest quota fix):
+// NO periodic checks at all — no timer, no opportunistic tick, no boot
+// probe, and /v1/status + /v1/hostings never probe (last-known only), so
+// the dashboard consumes ~zero of Cloudflare's free request quota while
+// idle. Copies sync only when something changes (full-state broadcast).
+// A failed send to the active hosting is itself the down-signal: instant
+// failover to the highest-ranked copy that acked that same broadcast.
+// Failback needs 2 consecutive acked broadcasts from a higher-ranked copy
+// (anti-flap; service already works meanwhile). tick() survives only as an
+// explicit manual repair (/v1/self-heal/tick, /v1/failover-check).
+// Corrupt local state -> restored from the newest of 8 good snapshots;
+// POST /v1/rollback restores a snapshot as a new version and broadcasts it.
 
 const HOSTINGS = [
-  { id:'cloudflare',  name:'Cloudflare',  rank:1, kind:'compute', base:'https://mac3-serverless.752atta.workers.dev', health:'https://mac3-serverless.752atta.workers.dev/v1/edit-requests' }, // /health 404 on current worker until dashboard core published there
-  { id:'vercel',      name:'Vercel',      rank:2, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
-  { id:'netlify',     name:'Netlify',     rank:3, kind:'compute', base:'https://3mac-core.netlify.app', health:'https://3mac-core.netlify.app/health' },
-  { id:'snapdeploy',  name:'SnapDeploy',  rank:4, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
-  { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc', health:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc/health' },
-  { id:'supabase',    name:'Supabase',    rank:6, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
-  { id:'railway',     name:'Railway',     rank:7, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
-  { id:'reverhost',   name:'Reverhost',   rank:8, kind:'compute', base:'https://3mac-core-4c6136d2.reverhost.com', health:'https://3mac-core-4c6136d2.reverhost.com/health' },
-  // Removed by Mahmoud's order: Firebase + GitHub Pages (static), Wispbyte (IP:port), Bot-Hosting (manual renewal).
+  // Mahmoud 2026-12-28: three Cloudflare accounts first (strongest), then the rest.
+  // PLACEHOLDER bases for cloudflare2/cloudflare3: replace with the real
+  // service URLs once created, then rebuild all bundles before any publish.
+  // DockHosting real URL verified live 2026-12-28 (ok, self=dockhosting, seq=258).
+  { id:'cloudflare',  name:'Cloudflare',  rank:1, kind:'compute', base:'https://mac3-serverless.752atta.workers.dev', health:'https://mac3-serverless.752atta.workers.dev/health' },
+  { id:'cloudflare2', name:'Cloudflare 2', rank:2, kind:'compute', base:'https://3mac-core-CLOUDFLARE2-PLACEHOLDER.workers.dev', health:'https://3mac-core-CLOUDFLARE2-PLACEHOLDER.workers.dev/health' },
+  { id:'cloudflare3', name:'Cloudflare 3', rank:3, kind:'compute', base:'https://3mac-core-CLOUDFLARE3-PLACEHOLDER.workers.dev', health:'https://3mac-core-CLOUDFLARE3-PLACEHOLDER.workers.dev/health' },
+  { id:'vercel',      name:'Vercel',      rank:4, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
+  { id:'bonto',       name:'Bonto',       rank:5, kind:'compute', base:'https://atta752-core.bonto.page', health:'https://atta752-core.bonto.page/health' }, // replaced Netlify 2026-12-28: production deploys paused, operational credits exhausted
+  { id:'snapdeploy',  name:'SnapDeploy',  rank:6, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
+  { id:'dockhosting', name:'DockHosting', rank:7, kind:'compute', base:'https://3mac-core-railway.dockhosting.cloud', health:'https://3mac-core-railway.dockhosting.cloud/health' }, // replaced Cloady 2026-12-28 (Mahmoud: Cloady asked for payment; Render/Botkeep rejected: card / manual renewal)
+  { id:'supabase',    name:'Supabase',    rank:8, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
+  { id:'railway',     name:'Railway',     rank:9, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
+  { id:'reverhost',   name:'Reverhost',   rank:10, kind:'compute', base:'https://3mac-core-5d297f8a.reverhost.com', health:'https://3mac-core-5d297f8a.reverhost.com/health' }, // new app 2026-12-28
+  // Removed by Mahmoud's order: Firebase + GitHub Pages (static), Wispbyte (IP:port), Bot-Hosting (manual renewal), Netlify (credits exhausted, replaced by Bonto).
   // Back4App deleted 2026-12-27 — never listed. Deno signups closed — replaced by Supabase.
 ];
 
@@ -30,7 +48,7 @@ const EDIT_STATUSES = ['جديد', 'شغالين عليه', 'خلص', 'مرفو�
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,POST,OPTIONS',
-  'access-control-allow-headers': 'content-type,x-3mac-token',
+  'access-control-allow-headers': 'content-type,x-3mac-token,x-3mac-internal',
 };
 const json = (body, status = 200) => Response.json(body, { status, headers: CORS });
 const cleanText = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -45,6 +63,10 @@ function makeDashboard(store = makeStore(), opts = {}) {
   const probeTimeoutMs = opts.probeTimeoutMs ?? 8000;
   const retryDelayMs = opts.retryDelayMs ?? 2500; // SnapDeploy wake-up wait
   const broadcastTimeoutMs = opts.broadcastTimeoutMs ?? 5000;
+  const selfId = HOSTINGS.some(h => h.id === opts.selfId) ? opts.selfId : null;
+  const tickIntervalMs = 0; // periodic checks abolished (change-only sync);
+  // opts.tickIntervalMs is ignored on purpose: a tick on ANY copy probes
+  // the Cloudflare copies, so no copy may tick on a timer.
 
   // Migrate old/invalid state (e.g. a removed static hosting) to rank 1.
   if (!HOSTINGS.some(h => h.id === store.get('active'))) store.set('active', 'cloudflare');
@@ -61,13 +83,76 @@ function makeDashboard(store = makeStore(), opts = {}) {
     store.set('alerts', a.slice(-100)); log('alert', text);
   };
   const activeHosting = () => HOSTINGS.find(h => h.id === store.get('active')) ?? HOSTINGS[0];
+  const rememberHealth = (id, up, extra = {}) => {
+    const ph = store.get('peerHealth');
+    ph[id] = { up, at: new Date().toISOString(), ...extra };
+    store.set('peerHealth', ph);
+  };
+  // Status view with ZERO outbound requests: self is up by definition,
+  // peers are whatever the last real send / manual probe proved.
+  const lastKnownHostings = () => HOSTINGS.map(h => {
+    if (h.id === selfId)
+      return { ...h, up:true, known:true, latencyMs:null, stateAr:'شغالة',
+        lastKnownAt: new Date().toISOString() };
+    const k = store.get('peerHealth')[h.id];
+    if (!k) return { ...h, up:false, known:false, latencyMs:null,
+      stateAr:'مش معروفة لسه', lastKnownAt:null };
+    return { ...h, up:k.up === true, known:true, status:k.status ?? null,
+      reason:k.reason ?? null, latencyMs:k.latencyMs ?? null,
+      stateAr: k.up ? 'شغالة' : 'واقفة', lastKnownAt:k.at };
+  });
+
+  // ---- synced state: the part that must be 100% identical on all 8 copies.
+  // Local-only (never synced, would diverge forever): log, fails, heal stats.
+  if (!Number.isInteger(store.get('seq')) || store.get('seq') < 0) store.set('seq', 0);
+  if (!Array.isArray(store.get('snapshots'))) store.set('snapshots', []);
+  if (!store.get('heal') || typeof store.get('heal') !== 'object')
+    store.set('heal', { ticks:0, repairs:0, failovers:0, failbacks:0, rollbacks:0,
+      syncPushes:0, syncAcks:0, sendFailovers:0, sendFailbacks:0,
+      lastTickAt:null, lastSync:null, lastMove:null, failbackTarget:null, failbackStable:0 });
+  for (const k of ['sendFailovers','sendFailbacks']) // heal records persisted before change-only
+    if (typeof store.get('heal')[k] !== 'number') store.get('heal')[k] = 0;
+  // Last-known peer health (local only, never synced): learned from real
+  // sends and explicit manual probes — never from periodic probing.
+  if (!store.get('peerHealth') || typeof store.get('peerHealth') !== 'object')
+    store.set('peerHealth', {});
+  const heal = () => store.get('heal');
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const stateOf = () => clone({ active: store.get('active'), builds: store.get('builds'),
+    edits: store.get('edits'), alerts: store.get('alerts') });
+  const validState = (st) => !!st && HOSTINGS.some(h => h.id === st.active)
+    && ['builds','edits','alerts'].every(k => Array.isArray(st[k])
+      && st[k].every(x => x && typeof x === 'object'));
+  // FNV-1a 64-bit over canonical JSON: same state -> same hash on every copy.
+  const hashState = (st) => {
+    const text = JSON.stringify({ active:st.active, builds:st.builds, edits:st.edits, alerts:st.alerts });
+    let h = 0xcbf29ce484222325n;
+    for (let i = 0; i < text.length; i++) { h ^= BigInt(text.charCodeAt(i)); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+    return h.toString(16).padStart(16, '0');
+  };
+  const snapshot = () => {
+    const st = stateOf();
+    const snaps = store.get('snapshots').filter(x => x.seq !== store.get('seq'));
+    snaps.push({ seq: store.get('seq'), hash: hashState(st), at: new Date().toISOString(), state: st });
+    store.set('snapshots', snaps.slice(-8)); // keep last 8 good copies for rollback
+  };
+  if (!store.get('snapshots').length && validState(stateOf())) snapshot();
+  const applyState = (st, seq) => {
+    const c = clone(st);
+    store.set('active', c.active); store.set('builds', c.builds);
+    store.set('edits', c.edits); store.set('alerts', c.alerts);
+    store.set('seq', seq); store.set('fails', 0); snapshot();
+  };
+  // Every real change = new version + snapshot. Broadcast is separate (async).
+  const commit = () => { store.set('seq', store.get('seq') + 1); snapshot(); return store.get('seq'); };
+  const version = () => ({ seq: store.get('seq'), hash: hashState(stateOf()), self: selfId });
 
   async function probe(h, fetchFn) {
     const started = Date.now();
     let last = { ...h, up:false, reason:'not-published' };
     for (let attempt = 0; attempt < 2; attempt++) { // 2nd attempt covers SnapDeploy wake-up 503
       try {
-        const r = await fetchFn(h.health, { signal: AbortSignal.timeout(probeTimeoutMs) });
+        const r = await fetchFn(h.health, { headers:{'x-3mac-internal':'1'}, signal: AbortSignal.timeout(probeTimeoutMs) });
         if (r.ok) {
           let body = null;
           try { body = await r.clone?.().json(); } catch { body = null; }
@@ -76,15 +161,20 @@ function makeDashboard(store = makeStore(), opts = {}) {
             last = { ...h, up:false, status:r.status, reason:'ok!=true' };
             continue;
           }
-          return { ...h, up:true, status:r.status, latencyMs: Date.now() - started,
-                   stateAr:'شغالة' };
+          const okResult = { ...h, up:true, known:true, status:r.status,
+            latencyMs: Date.now() - started, stateAr:'شغالة' };
+          rememberHealth(h.id, true, { status:r.status, latencyMs:okResult.latencyMs });
+          return okResult;
         }
         last = { ...h, up:false, status:r.status, reason:'HTTP ' + r.status };
         if (r.status === 503 && attempt === 0 && retryDelayMs > 0)
           await new Promise(res => setTimeout(res, retryDelayMs)); // waking container
       } catch (e) { last = { ...h, up:false, reason:String(e?.message ?? e).slice(0, 80) }; }
     }
-    return { ...last, latencyMs: Date.now() - started, stateAr:'واقفة' };
+    const downResult = { ...last, known:true, latencyMs: Date.now() - started, stateAr:'واقفة' };
+    rememberHealth(h.id, false, { status:last.status ?? null,
+      reason:last.reason ?? null, latencyMs:downResult.latencyMs });
+    return downResult;
   }
   // Parallel: status answers in the slowest single probe, not the sum of 8.
   const probeAll = (fetchFn) => Promise.all(HOSTINGS.map(h => probe(h, fetchFn)));
@@ -100,32 +190,216 @@ function makeDashboard(store = makeStore(), opts = {}) {
   const unauthorized = () => json({ ok:false, error:'unauthorized',
     messageAr:'مش مصرح: التوكن ناقص أو غلط' }, 401);
 
-  // Broadcast active-hosting change to every compute hosting so all instances agree.
-  async function broadcast(toId, fetchFn) {
+  const peers = () => HOSTINGS.filter(h => h.id !== selfId);
+  const authHeaders = () => ({ 'content-type':'application/json', 'x-3mac-internal':'1',
+    ...(token ? { 'x-3mac-token': token } : {}) });
+
+  // Instant sync on change only: push the full versioned state to the
+  // other copies in parallel; each ack carries its seq+hash so lagging
+  // copies are named. The send results double as the ONLY liveness
+  // signal (no periodic probing): a failed send to the active hosting
+  // fails over instantly to the highest-ranked copy that acked this
+  // same broadcast (or self); a higher-ranked copy acking 2 broadcasts
+  // in a row earns failback. Manual transfer / manual tick broadcasts
+  // pass evaluate:false so a human's explicit choice is never undone
+  // and a switch never chains into another switch within one change.
+  async function switchActive(fetchFn, to, kind) {
+    const from = store.get('active');
+    const target = HOSTINGS.find(h => h.id === to);
+    const fromName = HOSTINGS.find(h => h.id === from)?.name ?? from;
+    store.set('active', to); store.set('fails', 0);
+    const text = kind === 'failover'
+      ? `الاستضافة ${fromName} وقعت، اتنقلنا تلقائيًا إلى ${target.name}`
+      : `الاستضافة ${target.name} رجعت، رجعنا لها تلقائيًا`;
+    alert(text); commit();
+    const stats = heal();
+    if (kind === 'failover') { stats.failovers++; stats.sendFailovers++; }
+    else { stats.failbacks++; stats.sendFailbacks++; }
+    stats.failbackTarget = null; stats.failbackStable = 0;
+    stats.lastMove = { from, to, kind, via:'send', at: new Date().toISOString() };
+    store.set('heal', stats); log(kind, { from, to, via:'send' });
+    await broadcastState(fetchFn, { evaluate:false });
+    return stats.lastMove;
+  }
+  async function evaluateFromSend(fetchFn, results) {
+    const acked = (id) => results[id] === 200;
+    // Any protocol answer below 500 (incl. 409 diverged / 401 token)
+    // proves the copy is up; exception/timeout/429/5xx proves it is not
+    // serving (Cloudflare quota answers 429/500 before our code runs).
+    const responded = (id) => typeof results[id] === 'number'
+      && results[id] < 500 && results[id] !== 429;
+    const active = activeHosting();
+    if (active.id !== selfId && !responded(active.id)) {
+      const candidate = HOSTINGS.find(h => h.id === selfId || acked(h.id));
+      if (candidate && candidate.id !== active.id)
+        return switchActive(fetchFn, candidate.id, 'failover');
+      log('send-failover-none', { active: active.id }); // nobody acked: stay
+      return null;
+    }
+    const higher = HOSTINGS.find(h => h.rank < active.rank
+      && (h.id === selfId || acked(h.id)));
+    const stats = heal();
+    if (!higher) {
+      if (stats.failbackTarget) { stats.failbackTarget = null; stats.failbackStable = 0; store.set('heal', stats); }
+      return null;
+    }
+    if (stats.failbackTarget === higher.id) stats.failbackStable++;
+    else { stats.failbackTarget = higher.id; stats.failbackStable = 1; }
+    store.set('heal', stats);
+    if (stats.failbackStable >= 2)
+      return switchActive(fetchFn, higher.id, 'failback');
+    return null;
+  }
+  async function broadcastState(fetchFn, opts2 = {}) {
+    const payload = { ...version(), state: stateOf(), ...(opts2.force ? { force:true } : {}) };
     const results = {};
-    await Promise.all(HOSTINGS.map(async h => {
+    await Promise.all(peers().map(async h => {
+      const started = Date.now();
       try {
-        const r = await fetchFn(h.base + '/v1/transfer-sync', { method:'POST',
-          headers:{'content-type':'application/json', ...(token ? {'x-3mac-token':token} : {})},
-          body: JSON.stringify({ to: toId }), signal: AbortSignal.timeout(broadcastTimeoutMs) });
+        const r = await fetchFn(h.base + '/v1/sync/push', { method:'POST',
+          headers: authHeaders(), body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(broadcastTimeoutMs) });
         results[h.id] = r.status;
-      } catch (e) { results[h.id] = String(e?.message ?? e).slice(0, 60); }
+        const up = r.status < 500 && r.status !== 429;
+        rememberHealth(h.id, up, { status:r.status,
+          reason: up ? null : 'HTTP ' + r.status, latencyMs: Date.now() - started });
+      } catch (e) {
+        results[h.id] = String(e?.message ?? e).slice(0, 60);
+        rememberHealth(h.id, false, { status:null, reason:results[h.id],
+          latencyMs: Date.now() - started });
+      }
     }));
+    const acks = Object.values(results).filter(v => v === 200).length;
+    const lagging = Object.keys(results).filter(id => results[id] !== 200);
+    const stats = heal(); stats.syncPushes++; stats.syncAcks += acks;
+    stats.lastSync = { at: new Date().toISOString(), seq: payload.seq, hash: payload.hash,
+      acks, total: peers().length, lagging };
+    store.set('heal', stats);
+    if (opts2.evaluate !== false) await evaluateFromSend(fetchFn, results);
     return results;
   }
 
+  let ticking = false;
+  // MANUAL repair cycle only (explicit /v1/self-heal/tick or
+  // /v1/failover-check; never on a timer, never opportunistic, never at
+  // boot): repair corrupt state, probe all copies in parallel,
+  // anti-entropy sync (adopt newer / majority, push to lagging), instant
+  // failover if active is down, failback after 2 stable manual ticks.
+  async function tick(fetchFn = fetch) {
+    if (ticking) return { ok:true, skipped:true, messageAr:'فحص شغال أصلًا' };
+    ticking = true;
+    const stats = heal(); stats.ticks++; stats.lastTickAt = new Date().toISOString();
+    let repaired = 0, moved = null;
+    try {
+      if (!validState(stateOf())) { // system itself fell: restore newest good copy
+        const good = [...store.get('snapshots')].reverse().find(x => validState(x.state));
+        if (good) { applyState(good.state, good.seq); repaired++; stats.repairs++; stats.rollbacks++;
+          log('self-heal-rollback', { seq: good.seq }); }
+        else { store.set('active','cloudflare'); for (const k of ['builds','edits','alerts']) store.set(k, []);
+          repaired++; stats.repairs++; }
+      }
+      const hostings = await probeAll(fetchFn);
+      if (selfId) { const me = hostings.find(h => h.id === selfId);
+        if (me) { me.up = true; me.stateAr = 'شغالة'; } } // this copy is running: it is up
+      const up = new Set(hostings.filter(h => h.up).map(h => h.id));
+
+      // Anti-entropy: compare seq+hash with every reachable peer.
+      const peerStates = [];
+      await Promise.all(peers().filter(h => up.has(h.id)).map(async h => {
+        try {
+          const r = await fetchFn(h.base + '/v1/sync/state', { headers: authHeaders(),
+            signal: AbortSignal.timeout(broadcastTimeoutMs) });
+          if (!r.ok) return;
+          const j = await r.json().catch(() => null);
+          if (j && Number.isInteger(j.seq) && validState(j.state) && hashState(j.state) === j.hash)
+            peerStates.push({ id: h.id, seq: j.seq, hash: j.hash, state: j.state });
+        } catch { /* unreachable peer: failover logic below handles it */ }
+      }));
+      const mySeq = store.get('seq'), myHash = hashState(stateOf());
+      const newer = peerStates.filter(x => x.seq > mySeq).sort((a,b) => b.seq - a.seq);
+      if (newer.length) { // a peer is ahead: adopt it, then heal the rest
+        applyState(newer[0].state, newer[0].seq); repaired++; stats.repairs++;
+        log('sync-adopt', { from: newer[0].id, seq: newer[0].seq });
+        await broadcastState(fetchFn, { evaluate:false });
+      } else {
+        const sameSeq = peerStates.filter(x => x.seq === mySeq && x.hash !== myHash);
+        const counts = {};
+        for (const x of sameSeq) counts[x.hash] = (counts[x.hash] ?? 0) + 1;
+        const majority = sameSeq.find(x => counts[x.hash] >= 2
+          && counts[x.hash] > peerStates.filter(y => y.seq === mySeq && y.hash === myHash).length);
+        if (majority) { applyState(majority.state, majority.seq); repaired++; stats.repairs++;
+          log('sync-majority', { hash: majority.hash });
+          await broadcastState(fetchFn, { force:true, evaluate:false }); }
+        else if (peerStates.some(x => x.seq < mySeq))
+          await broadcastState(fetchFn, { evaluate:false }); // we are ahead: push to lagging
+        else if (sameSeq.length) { // same seq, different hash: only the
+          // plurality hash may overwrite, otherwise wait to adopt majority
+          const selfSupport = 1 + peerStates.filter(y => y.seq === mySeq && y.hash === myHash).length;
+          if (selfSupport >= Math.max(...Object.values(counts)))
+            await broadcastState(fetchFn, { force:true, evaluate:false });
+        }
+      }
+
+      // Failover / failback on the (possibly just-synced) active hosting.
+      const active = activeHosting();
+      if (!up.has(active.id)) {
+        const target = HOSTINGS.find(h => h.id !== active.id && up.has(h.id));
+        if (target) {
+          store.set('active', target.id); moved = { from: active.id, to: target.id, kind:'failover' };
+          stats.failovers++; stats.failbackTarget = null; stats.failbackStable = 0;
+          const text = `الاستضافة ${active.name} وقعت، اتنقلنا تلقائيًا إلى ${target.name}`;
+          alert(text); commit(); log('failover', moved);
+          await broadcastState(fetchFn, { evaluate:false });
+        } else alert('كل الاستضافات واقعة');
+      } else {
+        const higher = HOSTINGS.find(h => h.rank < active.rank && up.has(h.id));
+        if (higher) {
+          if (stats.failbackTarget === higher.id) stats.failbackStable++;
+          else { stats.failbackTarget = higher.id; stats.failbackStable = 1; }
+          if (stats.failbackStable >= 2) {
+            store.set('active', higher.id);
+            moved = { from: active.id, to: higher.id, kind:'failback' };
+            stats.failbacks++; stats.failbackTarget = null; stats.failbackStable = 0;
+            const text = `الاستضافة ${higher.name} رجعت، رجعنا لها تلقائيًا`;
+            alert(text); commit(); log('failback', moved);
+            await broadcastState(fetchFn, { evaluate:false });
+          }
+        } else { stats.failbackTarget = null; stats.failbackStable = 0; }
+      }
+      store.set('heal', stats);
+      const v = version();
+      return { ok:true, ticks: stats.ticks, hostingsUp: up.size, hostingsTotal: HOSTINGS.length,
+        active: store.get('active'), seq: v.seq, hash: v.hash, repaired, moved,
+        messageAr: moved ? `اتنقلنا تلقائيًا إلى ${HOSTINGS.find(h=>h.id===moved.to).name}`
+          : `فحص التعافي خلص: ${up.size} من ${HOSTINGS.length} شغالة` };
+    } finally { ticking = false; }
+  }
+  // Periodic self-heal is abolished (change-only): kept as a no-op so
+  // existing hosting wrappers calling startSelfHeal() stay valid and
+  // consume zero quota. Returns false = no timer, no boot probe.
+  function startSelfHeal() { return false; }
+  function stopSelfHeal() { /* nothing periodic to stop */ }
+
   function summary(hostings) {
     const up = hostings.filter(h => h.up).length;
+    const known = hostings.filter(h => h.known).length;
+    const unknown = hostings.length - known;
+    const downKnown = known - up;
     const active = activeHosting();
-    const activeUp = hostings.find(h => h.id === active.id)?.up === true;
+    const activeRow = hostings.find(h => h.id === active.id);
+    const activeUp = activeRow?.up === true;
+    const activeKnown = activeRow?.known === true;
     const unseenAlerts = store.get('alerts').filter(a => !a.seen).length;
-    const messageAr = !activeUp
+    const messageAr = activeKnown && !activeUp
       ? `الاستضافة الشغالة (${active.name}) واقفة — انقل بضغطة واحدة`
       : up === HOSTINGS.length ? 'كل حاجة شغالة'
-      : `الشغل شغال على ${active.name}، وفيه ${HOSTINGS.length - up} استضافة واقفة`;
+      : unknown > 0 && downKnown === 0
+        ? `الشغل شغال على ${active.name}، وحالة ${unknown} استضافة لسه مش معروفة (مفيش فحص دوري)`
+        : `الشغل شغال على ${active.name}، وفيه ${downKnown} استضافة واقفة${unknown ? ` و${unknown} مش معروفة` : ''} (آخر حالة معروفة)`;
     return { allGood: activeUp && up === HOSTINGS.length, messageAr,
-      active: active.id, activeName: active.name, activeUp,
-      hostingsUp: up, hostingsDown: HOSTINGS.length - up, hostingsTotal: HOSTINGS.length,
+      active: active.id, activeName: active.name, activeUp, activeKnown,
+      hostingsUp: up, hostingsDown: downKnown, hostingsKnown: known,
+      hostingsUnknown: unknown, hostingsTotal: HOSTINGS.length,
       appsTotal: APPS.length, unseenAlerts };
   }
 
@@ -136,28 +410,34 @@ function makeDashboard(store = makeStore(), opts = {}) {
 
     if (method === 'OPTIONS') return new Response(null, { status:204, headers:CORS });
 
+    // Change-only: handling a request never probes peers and never
+    // ticks. Outbound peer traffic happens only on a real change
+    // (broadcast), an explicit manual transfer/tick, or not at all.
+
     if (p === '/' || p === '/health') {
       if (method !== 'GET' && method !== 'HEAD') return json({ ok:false, error:'method not allowed', messageAr:'الطريقة دي مش مسموحة هنا' }, 405);
       return json({ ok:true, service:'3mac', active: store.get('active'),
         hostingsTotal: HOSTINGS.length, appsTotal: APPS.length,
-        messageAr:'الخدمة شغالة' });
+        ...version(), messageAr:'الخدمة شغالة' });
     }
 
     if (p === '/v1/status' && method === 'GET') {
-      const hostings = await probeAll(fetchFn);
+      const hostings = lastKnownHostings(); // zero outbound: app may poll freely
       const s = summary(hostings);
-      return json({ ok:true, checkedAt: new Date().toISOString(),
+      return json({ ok:true, probeFree:true, syncMode:'change-only',
+        checkedAt: hostings.map(h => h.lastKnownAt).filter(Boolean).sort().at(-1) ?? null,
         active: s.active, activeName: s.activeName, summary: s, apps: APPS,
         builds: store.get('builds').slice(-20),
         edits: store.get('edits').slice(-50),
         hostings, alerts: store.get('alerts').filter(a => !a.seen),
-        messageAr: s.messageAr });
+        ...version(), heal: heal(), messageAr: s.messageAr });
     }
 
     if (p === '/v1/hostings' && method === 'GET') {
-      const hostings = await probeAll(fetchFn);
+      const hostings = lastKnownHostings(); // zero outbound, last-known only
       const s = summary(hostings);
-      return json({ ok:true, checkedAt: new Date().toISOString(),
+      return json({ ok:true, probeFree:true, syncMode:'change-only',
+        checkedAt: hostings.map(h => h.lastKnownAt).filter(Boolean).sort().at(-1) ?? null,
         active: s.active, activeName: s.activeName, summary: s, hostings,
         messageAr: s.messageAr });
     }
@@ -192,8 +472,9 @@ function makeDashboard(store = makeStore(), opts = {}) {
         at: new Date().toISOString() });
       store.set('builds', builds.slice(-200));
       const text = `بناء ${app.name} رقم ${number ?? '?'}: ${result === 'success' ? 'نجح' : result}${failedStep ? ' — وقف عند ' + failedStep : ''}`;
-      alert(text);
-      return json({ ok:true, count: builds.length, messageAr: text });
+      alert(text); commit();
+      const synced = await broadcastState(fetchFn);
+      return json({ ok:true, count: builds.length, ...version(), synced, messageAr: text });
     }
 
     if (p === '/v1/edit-requests' && method === 'GET')
@@ -210,8 +491,10 @@ function makeDashboard(store = makeStore(), opts = {}) {
       const number = edits.reduce((m, e) => Math.max(m, e.number ?? 0), 0) + 1;
       edits.push({ number, text, status:'جديد', at: new Date().toISOString() });
       store.set('edits', edits.slice(-200));
-      alert(`طلب تعديل جديد رقم ${number}: ${text}`);
-      return json({ ok:true, number, messageAr:`اتسجل طلب التعديل رقم ${number}` });
+      alert(`طلب تعديل جديد رقم ${number}: ${text}`); commit();
+      const synced = await broadcastState(fetchFn);
+      return json({ ok:true, number, ...version(), synced,
+        messageAr:`اتسجل طلب التعديل رقم ${number}` });
     }
 
     if (p === '/v1/edit-requests/status' && method === 'POST') {
@@ -224,8 +507,9 @@ function makeDashboard(store = makeStore(), opts = {}) {
           messageAr:'لازم رقم تعديل موجود وحالة صح' }, 400);
       edit.status = b.status;
       store.set('edits', edits);
-      alert(`التعديل رقم ${edit.number} بقى: ${edit.status}`);
-      return json({ ok:true, number: edit.number, status: edit.status,
+      alert(`التعديل رقم ${edit.number} بقى: ${edit.status}`); commit();
+      const synced = await broadcastState(fetchFn);
+      return json({ ok:true, number: edit.number, status: edit.status, ...version(), synced,
         messageAr:`التعديل رقم ${edit.number} بقى: ${edit.status}` });
     }
 
@@ -237,13 +521,13 @@ function makeDashboard(store = makeStore(), opts = {}) {
       if (!target) return json({ ok:false, error:'unknown hosting',
         messageAr:'الاستضافة دي مش موجودة في القائمة' }, 400);
       const from = store.get('active');
-      store.set('active', target.id); store.set('fails', 0);
+      store.set('active', target.id); store.set('fails', 0); commit();
       log('transfer-sync', { from, to: target.id });
       return json({ ok:true, from, to: target.id,
         messageAr:`اتزامنّا على ${target.name}` });
     }
 
-    // One-tap transfer: POST {to:"netlify"} — probe target first; switch only if
+    // One-tap transfer: POST {to:"bonto"} — probe target first; switch only if
     // up, otherwise stay exactly where we are + alert. Already there = safe no-op.
     if (p === '/v1/transfer' && method === 'POST') {
       if (!authed(request)) return unauthorized();
@@ -266,36 +550,77 @@ function makeDashboard(store = makeStore(), opts = {}) {
       }
       store.set('active', target.id); store.set('fails', 0);
       const messageAr = `اتنقلنا من ${HOSTINGS.find(h => h.id === from)?.name ?? from} إلى ${target.name}`;
-      alert(messageAr);
+      alert(messageAr); commit();
       log('transfer', { from, to: target.id });
-      const synced = await broadcast(target.id, fetchFn);
+      // evaluate:false — a manual transfer must not be undone by failback.
+      const synced = await broadcastState(fetchFn, { evaluate:false });
       return json({ ok:true, from, to: target.id, base: target.base, synced, messageAr });
     }
 
-    // Auto-failover: active down 3 probes in a row -> highest-ranked hosting that is up.
+    // Manual failover check (explicit call only, never periodic): probes
+    // once and moves instantly if the active hosting is confirmed down.
+    // Day-to-day failover is send-driven inside broadcastState.
     if (p === '/v1/failover-check' && method === 'POST') {
       if (!authed(request)) return unauthorized();
-      const active = activeHosting();
-      const check = await probe(active, fetchFn);
-      const fails = check.up ? 0 : (store.get('fails') ?? 0) + 1;
-      store.set('fails', fails);
-      if (fails < 3) return json({ ok:true, active: active.id, up: check.up, fails,
-        messageAr: check.up ? `${active.name} شغالة` : `${active.name} واقفة (${fails} من 3)` });
-      for (const h of HOSTINGS.filter(x => x.id !== active.id)) {
-        const c = await probe(h, fetchFn);
-        if (c.up) {
-          store.set('active', h.id); store.set('fails', 0);
-          const messageAr = `الاستضافة ${active.name} وقعت، اتنقلنا تلقائيًا إلى ${h.name}`;
-          alert(messageAr);
-          log('failover', { from: active.id, to: h.id });
-          const synced = await broadcast(h.id, fetchFn);
-          return json({ ok:true, moved:true, from: active.id, to: h.id,
-            base: h.base, synced, messageAr });
-        }
-      }
-      alert('كل الاستضافات واقعة');
-      return json({ ok:false, moved:false, error:'all down',
-        messageAr:'كل الاستضافات واقعة' }, 502);
+      const before = store.get('active');
+      const result = await tick(fetchFn);
+      const moved = result.moved?.kind === 'failover';
+      if (!moved && result.hostingsUp === 0)
+        return json({ ok:false, moved:false, error:'all down', ...result,
+          messageAr:'كل الاستضافات واقعة' }, 502);
+      return json({ ok:true, ...result, moved, from: before, to: store.get('active'),
+        base: activeHosting().base,
+        messageAr: moved ? result.messageAr : `${activeHosting().name} شغالة` });
+    }
+
+    // ---- self-healing sync / rollback endpoints (auth like every write) ----
+    if (p === '/v1/sync/state' && method === 'GET') {
+      if (!authed(request)) return unauthorized();
+      return json({ ok:true, ...version(), state: stateOf(),
+        snapshots: store.get('snapshots').map(x => ({ seq:x.seq, hash:x.hash, at:x.at })),
+        messageAr:'حالة النسخة دي' });
+    }
+    if (p === '/v1/sync/push' && method === 'POST') {
+      if (!authed(request)) return unauthorized();
+      const b = await request.json().catch(() => null);
+      if (!b || !Number.isInteger(b.seq) || b.seq < 0 || !validState(b.state)
+          || hashState(b.state) !== b.hash)
+        return json({ ok:false, error:'invalid state', ...version(),
+          messageAr:'الحالة المبعوتة مش سليمة، فضلنا على نسختنا' }, 400);
+      const mySeq = store.get('seq'), myHash = hashState(stateOf());
+      if (b.seq < mySeq || (b.seq === mySeq && b.hash !== myHash && b.force !== true))
+        return json({ ok:false, error:'stale or conflict', ...version(),
+          messageAr:'نسختنا أحدث أو مختلفة، محتاجة مزامنة' }, 409);
+      if (b.seq > mySeq || (b.seq === mySeq && b.hash !== myHash)) {
+        applyState(b.state, b.seq); log('sync-push', { seq:b.seq }); }
+      return json({ ok:true, ack:true, ...version(), messageAr:'استلمنا وبقينا زي بعض' });
+    }
+    if (p === '/v1/self-heal' && method === 'GET')
+      return json({ ok:true, ...version(), heal: heal(),
+        snapshots: store.get('snapshots').length,
+        tickIntervalMs, periodicChecks:false, syncMode:'change-only',
+        hostingsKnown: lastKnownHostings().filter(h => h.known).length,
+        messageAr:'التعافي بالمزامنة عند التغيير بس، مفيش فحص دوري' });
+    if (p === '/v1/self-heal/tick' && method === 'POST') {
+      if (!authed(request)) return unauthorized();
+      return json(await tick(fetchFn));
+    }
+    // Rollback: restore a good snapshot as a NEW version, broadcast to all 7.
+    if (p === '/v1/rollback' && method === 'POST') {
+      if (!authed(request)) return unauthorized();
+      const b = await request.json().catch(() => null);
+      const snaps = store.get('snapshots').filter(x => validState(x.state));
+      const target = Number.isInteger(b?.seq)
+        ? snaps.find(x => x.seq === b.seq) : snaps[snaps.length - 1];
+      if (!target) return json({ ok:false, error:'no snapshot',
+        messageAr:'مفيش نسخة سليمة نرجع لها' }, 404);
+      const fromSeq = store.get('seq');
+      applyState(target.state, fromSeq + 1);
+      const stats = heal(); stats.rollbacks++; store.set('heal', stats);
+      const messageAr = `رجعنا لنسخة رقم ${target.seq} وبعتناها لكل النسخ`;
+      alert(messageAr); log('rollback', { fromSeq, toSeq: target.seq });
+      const synced = await broadcastState(fetchFn);
+      return json({ ok:true, fromSeq, restoredSeq: target.seq, ...version(), synced, messageAr });
     }
 
     if (p === '/v1/alerts' && method === 'GET')
@@ -304,7 +629,8 @@ function makeDashboard(store = makeStore(), opts = {}) {
     if (p === '/v1/alerts/seen' && method === 'POST') {
       if (!authed(request)) return unauthorized();
       store.set('alerts', store.get('alerts').map(a => ({ ...a, seen:true })));
-      return json({ ok:true, messageAr:'تمام، التنبيهات اتشافت' });
+      commit(); const synced = await broadcastState(fetchFn);
+      return json({ ok:true, ...version(), synced, messageAr:'تمام، التنبيهات اتشافت' });
     }
     if (p === '/v1/log' && method === 'GET') {
       if (!authed(request)) return unauthorized();
@@ -313,13 +639,14 @@ function makeDashboard(store = makeStore(), opts = {}) {
 
     const known = ['/v1/status','/v1/hostings','/v1/active','/v1/builds',
       '/v1/edit-requests','/v1/edit-requests/status','/v1/transfer',
-      '/v1/transfer-sync','/v1/failover-check','/v1/alerts','/v1/alerts/seen','/v1/log'];
+      '/v1/transfer-sync','/v1/failover-check','/v1/alerts','/v1/alerts/seen','/v1/log',
+      '/v1/sync/state','/v1/sync/push','/v1/self-heal','/v1/self-heal/tick','/v1/rollback'];
     if (known.includes(p))
       return json({ ok:false, error:'method not allowed', messageAr:'الطريقة دي مش مسموحة هنا' }, 405);
     return json({ ok:false, error:'not found', path:p, messageAr:'الصفحة دي مش موجودة' }, 404);
   }
-  return { handle, store };
+  return { handle, store, tick, startSelfHeal, stopSelfHeal, version, stateOf };
 }
 
 const store = makeStore(); let dash = null;
-export default { fetch: (req, env) => { if (!dash) dash = makeDashboard(store, { token: env?.DASHBOARD_TOKEN ?? null }); return dash.handle(req); } };
+export default { fetch: (req, env) => { if (!dash) { dash = makeDashboard(store, { token: env?.DASHBOARD_TOKEN ?? null, selfId: 'cloudflare' }); dash.startSelfHeal(); } return dash.handle(req); } };
