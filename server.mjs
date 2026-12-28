@@ -12,9 +12,9 @@ const HOSTINGS = [
   { id:'snapdeploy',  name:'SnapDeploy',  rank:4, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
   { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc', health:'https://3mac-core-d2023q77-mahmoud-ahmed.cloady.cc/health' },
   { id:'supabase',    name:'Supabase',    rank:6, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
-  { id:'wispbyte',    name:'Wispbyte',    rank:7, kind:'compute', base:'http://78.154.103.64:9683', health:'http://78.154.103.64:9683/health' }, // plain http: Android app needs cleartext allowed for this one host
-  { id:'bot-hosting', name:'Bot-Hosting', rank:8, kind:'compute', base:'https://sc0bgkm5n0.apps.bot-hosting.cloud', health:'https://sc0bgkm5n0.apps.bot-hosting.cloud/health' },
-  // Removed by Mahmoud's order: Firebase + GitHub Pages (static, cannot run the core).
+  { id:'railway',     name:'Railway',     rank:7, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
+  { id:'reverhost',   name:'Reverhost',   rank:8, kind:'compute', base:'https://3mac-core-4c6136d2.reverhost.com', health:'https://3mac-core-4c6136d2.reverhost.com/health' },
+  // Removed by Mahmoud's order: Firebase + GitHub Pages (static), Wispbyte (IP:port), Bot-Hosting (manual renewal).
   // Back4App deleted 2026-12-27 — never listed. Deno signups closed — replaced by Supabase.
 ];
 
