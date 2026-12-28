@@ -17,7 +17,7 @@ const HOSTINGS = [
   { id:'vercel',      name:'Vercel',      rank:2, kind:'compute', base:'https://3mac-core.vercel.app', health:'https://3mac-core.vercel.app/health' },
   { id:'bonto',       name:'Bonto',       rank:3, kind:'compute', base:'https://atta752-core.bonto.page', health:'https://atta752-core.bonto.page/health' }, // replaced Netlify 2026-12-28: production deploys paused, operational credits exhausted
   { id:'snapdeploy',  name:'SnapDeploy',  rank:4, kind:'compute', base:'https://3mac-back4app-f473e.containers.snapdeploy.app', health:'https://3mac-back4app-f473e.containers.snapdeploy.app/health' }, // free tier sleeps: first probe may 503 while waking
-  { id:'cloady',      name:'Cloady',      rank:5, kind:'compute', base:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io', health:'https://3mac-core-b17rdv2l-mahmoud-ahmed.cloady.io/health' },
+  { id:'render',      name:'Render',      rank:5, kind:'compute', base:'https://3mac-core-RENDER-PLACEHOLDER.onrender.com', health:'https://3mac-core-RENDER-PLACEHOLDER.onrender.com/health' }, // replaced Cloady 2026-12-28 (Mahmoud: asked for payment); PLACEHOLDER: replace RENDER-PLACEHOLDER with the real Render service name once created, then rebuild bundles
   { id:'supabase',    name:'Supabase',    rank:6, kind:'compute', base:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core', health:'https://bgvpkvoznjfozspapufu.supabase.co/functions/v1/core/health' },
   { id:'railway',     name:'Railway',     rank:7, kind:'compute', base:'https://3mac-core-railway-production.up.railway.app', health:'https://3mac-core-railway-production.up.railway.app/health' },
   { id:'reverhost',   name:'Reverhost',   rank:8, kind:'compute', base:'https://3mac-core-5d297f8a.reverhost.com', health:'https://3mac-core-5d297f8a.reverhost.com/health' }, // new app 2026-12-28
@@ -542,7 +542,7 @@ import http from 'node:http';
 import { readFileSync as _rfs, writeFileSync as _wfs, renameSync as _rns } from 'node:fs';
 const _fileStore = (path) => { let data = {}; try { data = JSON.parse(_rfs(path,'utf8')); } catch {}
   return { get:(k)=>data[k], set:(k,v)=>{ data[k]=v; try { _wfs(path+'.tmp', JSON.stringify(data)); _rns(path+'.tmp', path); } catch {} } }; };
-const dash = makeDashboard(_fileStore(process.env.DASHBOARD_STATE_FILE || './dashboard-state.json'), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: 'railway' }); dash.startSelfHeal();
+const dash = makeDashboard(_fileStore(process.env.DASHBOARD_STATE_FILE || './dashboard-state.json'), { token: process.env.DASHBOARD_TOKEN ?? null, selfId: 'render' }); dash.startSelfHeal();
 http.createServer(async (req,res)=>{
   const chunks=[]; for await (const c of req) chunks.push(c);
   const r = await dash.handle(new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:Buffer.concat(chunks)}));
