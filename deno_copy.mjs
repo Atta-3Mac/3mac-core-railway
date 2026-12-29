@@ -37,8 +37,13 @@ export async function makeDenoCopy(opts = {}) {
   let bootCatchUp = null;
   function ensureCaughtUp(fetchFn = fetch) {
     if (mode === 'full' && !bootCatchUp)
-      bootCatchUp = copy.catchUp(fetchFn)
-        .catch(e => ({ ok: false, error: String(e?.message ?? e) }));
+      bootCatchUp = (async () => {
+        // Ephemeral isolate: dashboard state starts seq=0 every cold
+        // start, so adopt the group's state before first reply.
+        if ((copy.dashboard?.version?.().seq ?? 0) === 0)
+          await copy.tick(fetchFn).catch(() => null);
+        return copy.catchUp(fetchFn);
+      })().catch(e => ({ ok: false, error: String(e?.message ?? e) }));
     return bootCatchUp ?? Promise.resolve(
       { ok: false, error: 'degraded: no replica store' });
   }
