@@ -1,7 +1,1 @@
-{
-  "name": "3mac-core",
-  "type": "module",
-  "scripts": {
-    "start": "node server.mjs"
-  }
-}
+{"name":"3mac-unified","type":"module","scripts":{"start":"node server.mjs"}}
