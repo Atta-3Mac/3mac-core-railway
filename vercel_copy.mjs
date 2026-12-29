@@ -39,8 +39,11 @@ export function makeVercelCopy(opts = {}) {
   let bootCatchUp = null;
   function ensureCaughtUp(fetchFn = fetch) {
     if (!bootCatchUp)
-      bootCatchUp = copy.catchUp(fetchFn)
-        .catch(e => ({ ok: false, error: String(e?.message ?? e) }));
+      bootCatchUp = (async () => {
+        if ((copy.dashboard?.version?.().seq ?? 0) === 0)
+          await copy.tick(fetchFn).catch(() => null);
+        return copy.catchUp(fetchFn);
+      })().catch(e => ({ ok: false, error: String(e?.message ?? e) }));
     return bootCatchUp;
   }
   async function handle(request, fetchFn = fetch) {
