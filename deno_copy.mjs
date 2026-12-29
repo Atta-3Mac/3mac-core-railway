@@ -4,10 +4,10 @@
 // Secrets from Deno.env (MAC3_REPL_SECRET / DASHBOARD_TOKEN), never
 // in code. The /functions/v1/core gateway prefix is stripped here.
 //
-// Full mode: node_copy.mjs loads (Deno node:sqlite compat) -> this
+// Full mode: wasm_copy.mjs loads (sql.js WASM SQLite) -> this
 // copy carries the app DB in ephemeral /tmp, catches up from the
 // writer before its first reply, and never serves stale replica
-// reads. Degraded mode: node_copy cannot load on this runtime ->
+// reads. Degraded mode: wasm_copy cannot load on this runtime ->
 // dashboard + forced-update latest + /dl still served locally, app
 // API proxied to the active writer, replication apply refused 501.
 // Degraded is named in the x-3mac-copy-mode header, never hidden.
@@ -23,9 +23,9 @@ export async function makeDenoCopy(opts = {}) {
   let copy = null, mode = 'degraded', loadError = null;
   try {
     const loader = opts.loadNodeCopy
-      ?? (() => import('./node_copy.mjs'));
+      ?? (() => import('./wasm_copy.mjs'));
     const mod = await loader();
-    copy = mod.makeNodeCopy({ selfId, replSecret, dashboardToken,
+    copy = await mod.makeWasmCopy({ selfId, replSecret, dashboardToken,
       dbPath: opts.dbPath ?? '/tmp/mac3.db', replicaReads: false,
       fetchFn: opts.fetchFn, retryDelayMs: opts.retryDelayMs });
     mode = 'full';
