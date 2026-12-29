@@ -1,7 +1,7 @@
 {
   // TEMPLATE: verify name + CORE/CoreDO against the existing
   // worker on this account before deploying. Do not deploy blind.
-  "name": "3mac-core",
+  "name": "mac3-serverless",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-28",
   "workers_dev": true,
@@ -10,4 +10,3 @@
   "migrations": [ { "tag": "v1",
     "new_sqlite_classes": [ "CoreDO" ] } ]
 }
-

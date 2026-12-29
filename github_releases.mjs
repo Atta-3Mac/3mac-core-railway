@@ -140,7 +140,41 @@ export class GithubReleases {
     } finally { clearTimeout(t); }
   }
 
+  async _fetchPeers() {
+    // GitHub unauthenticated API is 60 req/h per egress IP; Cloudflare
+    // egress is shared, so a cold copy can be rate-limited while peers
+    // already know latest. Fall back to peer hostings' latest (same
+    // signed group state) instead of answering NO_RELEASE.
+    const peers = [
+      'https://3mac-core.at752ta.workers.dev',
+      'https://3mac-core.3mac.workers.dev',
+      'https://3mac-core.vercel.app',
+    ];
+    const out = {};
+    for (const base of peers) {
+      for (const app of RELEASE_APPS) {
+        if (out[app]) continue;
+        try {
+          const d = await this._getJson(`${base}/v1/app/latest?app=${app}`);
+          const rel = d?.latest;
+          if (rel && intOf(rel.version_code) > 0 && rel.path) out[app] = rel;
+        } catch { /* try next peer */ }
+      }
+      if (Object.keys(out).length === RELEASE_APPS.length) break;
+    }
+    if (!Object.keys(out).length) throw new Error('peers latest empty');
+    return out;
+  }
+
   async _fetchAll() {
+    try {
+      return await this._fetchGithub();
+    } catch {
+      return this._fetchPeers();
+    }
+  }
+
+  async _fetchGithub() {
     const releases = await this._getJson(
       `https://api.github.com/repos/${this.repo}/releases?per_page=20`);
     if (!Array.isArray(releases)) throw new Error('github releases shape');
