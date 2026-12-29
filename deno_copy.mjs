@@ -44,11 +44,13 @@ export async function makeDenoCopy(opts = {}) {
   }
   async function handle(request, fetchFn = fetch) {
     const url = new URL(request.url);
-    const prefix = '/functions/v1/core';
     let req = request;
-    if (url.pathname.startsWith(prefix)) {
-      url.pathname = url.pathname.slice(prefix.length) || '/';
-      req = new Request(url.toString(), request);
+    for (const prefix of ['/functions/v1/core', '/core']) {
+      if (url.pathname === prefix || url.pathname.startsWith(prefix + '/')) {
+        url.pathname = url.pathname.slice(prefix.length) || '/';
+        req = new Request(url.toString(), request);
+        break;
+      }
     }
     await ensureCaughtUp(fetchFn);
     const res = await copy.handle(req, fetchFn);
