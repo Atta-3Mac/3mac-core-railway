@@ -8,7 +8,11 @@
 async function openDb(opts){
   let init = opts.initSqlJs;
   if(!init){ const m = await import('npm:sql.js@1.13.0'); init = m.default ?? m; }
-  const SQL = await init(opts.sqlJsConfig ?? { locateFile: () => 'https://unpkg.com/sql.js@1.13.0/dist/sql-wasm.wasm' });
+  let cfg = opts.sqlJsConfig;
+  if(!cfg){ const r = await fetch('https://unpkg.com/sql.js@1.13.0/dist/sql-wasm.wasm');
+    if(!r.ok) throw new Error('sql-wasm fetch '+r.status);
+    cfg = { wasmBinary: new Uint8Array(await r.arrayBuffer()) }; }
+  const SQL = await init(cfg);
   const raw = new SQL.Database();
   const norm = p => p===undefined?null:(typeof p==='boolean'?(p?1:0):p);
   return {
