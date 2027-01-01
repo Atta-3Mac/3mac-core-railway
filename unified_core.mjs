@@ -26,6 +26,7 @@
 // Web APIs only here; per-hosting entry injects store/appHandler/fetch.
 import { makeDashboard, makeStore, HOSTINGS } from './dashboard_core.js';
 import { GithubReleases, RELEASE_APPS } from './github_releases.mjs';
+import { SmallUpdates } from './small_update.mjs';
 
 export { HOSTINGS, RELEASE_APPS };
 const DASHBOARD_PATHS = new Set(['/', '/health', '/v1/status', '/v1/hostings',
@@ -44,6 +45,8 @@ export function makeUnified(opts = {}) {
       probeTimeoutMs: opts.probeTimeoutMs ?? 8000,
       tickIntervalMs: opts.tickIntervalMs ?? 10000 });
   const releases = opts.releases ?? new GithubReleases(
+    { fetchFn: opts.fetchFn, env: opts.env ?? {} });
+  const smallUpdates = opts.smallUpdates ?? new SmallUpdates(
     { fetchFn: opts.fetchFn, env: opts.env ?? {} });
   const appHandler = opts.appHandler ?? null; // (Request)=>Promise<Response>
   const repl = opts.repl ?? null; // {appliedSeq(), apply(events), pending(), clearPending()}
@@ -101,6 +104,12 @@ export function makeUnified(opts = {}) {
 
     if (DASHBOARD_PATHS.has(p)) return dashboard.handle(request, fetchFn);
     if (method === 'GET' && p === '/v1/app/latest') return appLatest(url, request);
+    const su = p.match(/^\/v1\/small-update\/(customer|partner|driver|admin)\/(manifest\.json|patch_\d+\.evc)$/);
+    if (method === 'GET' && su) {
+      const res = await smallUpdates.handle(su[1], su[2]);
+      return res ?? json({ ok: false, error: 'no small update',
+        messageAr: 'مفيش تحديث صغير للتطبيق ده' }, 404);
+    }
     const dl = p.match(/^\/dl\/apk\/(customer|partner|driver|admin)-(\d+)\.apk$/);
     if (method === 'GET' && dl) {
       const repo = releases.repo ?? 'atta23538210/3mac-build-runner';
