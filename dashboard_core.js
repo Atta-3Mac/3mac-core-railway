@@ -576,6 +576,15 @@ export function makeDashboard(store = makeStore(), opts = {}) {
       return json({ ok:true, count: builds.length, ...version(), synced, messageAr: text });
     }
 
+    const shotMatch = p.match(/^\/v1\/edit-requests\/(\d+)\/screenshot$/);
+    if (shotMatch && method === 'GET') {
+      const shots = store.get('editShots') || {};
+      const shot = shots[shotMatch[1]];
+      if (!shot) return json({ ok:false, error:'no screenshot',
+        messageAr:'مفيش صورة محفوظة لطلب التعديل ده على الاستضافة دي' }, 404);
+      return json({ ok:true, number: Number(shotMatch[1]), screenshot: shot,
+        messageAr:'صورة طلب التعديل' });
+    }
     if (p === '/v1/edit-requests' && method === 'GET')
       return json({ ok:true, edit_requests: store.get('edits'),
         messageAr:'طلبات التعديل' });
@@ -588,7 +597,33 @@ export function makeDashboard(store = makeStore(), opts = {}) {
         messageAr:'اكتب التعديل المطلوب الأول' }, 400);
       const edits = store.get('edits');
       const number = edits.reduce((m, e) => Math.max(m, e.number ?? 0), 0) + 1;
-      edits.push({ number, text, status:'جديد', at: new Date().toISOString() });
+      // طلب محمود ١ يناير ٢٠٢٧: علامات الصح (تنفيذ/دمج/نشر/بناء) لازم
+      // تتحفظ وتظهر، كانت بتترمي هنا. بنحفظ steps المختارة بس من الأربعة
+      // المعروفين، وsteps كل مستطيل، من غير الصورة.
+      const STEP_KEYS = ['implement', 'merge', 'deploy', 'build'];
+      const cleanSteps = (s) => Object.fromEntries(
+        STEP_KEYS.filter(k => s && s[k]).map(k => [k, true]));
+      const rectangles = Array.isArray(b?.rectangles)
+        ? b.rectangles.slice(0, 50).map(r => ({
+            number: r?.number ?? null, note: cleanText(r?.note, 500),
+            steps: cleanSteps(r?.steps),
+          }))
+        : [];
+      // الصورة منفصلة عن edits المتزامنة: حجمها كبير ولو دخلت التزامن
+      // هتتقل كل نسخة. بتتحفظ محليًا على الاستضافة اللي استقبلت الطلب
+      // بحد 1.5MB وآخر 20 صورة، وتتقرأ من /v1/edit-requests/<n>/screenshot
+      const shot = typeof b?.screenshot === 'string' && b.screenshot.length <= 1500000
+        ? b.screenshot : null;
+      if (shot) {
+        const shots = store.get('editShots') || {};
+        shots[number] = shot;
+        for (const k of Object.keys(shots).sort((a, c) => a - c).slice(0, -20))
+          delete shots[k];
+        store.set('editShots', shots);
+      }
+      edits.push({ number, text, status:'جديد', at: new Date().toISOString(),
+        app: cleanText(b?.app, 50) || null, steps: cleanSteps(b?.steps),
+        rectangles, hasScreenshot: !!shot });
       store.set('edits', edits.slice(-200));
       alert(`طلب تعديل جديد رقم ${number}: ${text}`); commit();
       const synced = queueBroadcast(fetchFn);
